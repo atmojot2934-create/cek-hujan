@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<script>
+/* Jembatan notifikasi Android (WebView tidak punya Notification API) */
+(function(){ if(!window.AndroidBridge) return;
+  function N(t,o){ AndroidBridge.notify(String(t),String((o&&o.body)||"")); }
+  N.permission = AndroidBridge.hasNotifPermission() ? "granted" : "default";
+  N.requestPermission = function(){ return new Promise(function(res){
+    window.__notifResolve = function(p){ N.permission=p; res(p); };
+    AndroidBridge.requestNotifPermission(); }); };
+  window.Notification = N;
+})();
+</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f2a3d">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Cek Hujan</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🌧️</text></svg>">
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@500;700&family=Figtree:wght@400;600&display=swap">
+<style>
+:root{
+  --bg:#f3f7fa; --panel:#ffffff; --ink:#10222f; --muted:#5b7080; --line:#d9e3ea;
+  --rain:#1a73c9; --heavy:#e8890c; --storm:#c0392b; --dry:#9fb1be; --chip:#e7f0f7;
+  --font-d:"Bricolage Grotesque","Segoe UI",system-ui,sans-serif;
+  --font-b:"Figtree","Segoe UI",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --bg:#0b1a25; --panel:#12293a; --ink:#e6f0f7; --muted:#8fa8ba; --line:#21415a;
+    --rain:#4aa3ff; --heavy:#ffa733; --storm:#ff6b5b; --dry:#5d7a8f; --chip:#193750;
+  }
+}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{font-family:var(--font-b);background:var(--bg);color:var(--ink);display:flex;flex-direction:column;
+  padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px);overflow:hidden}
+header{display:flex;align-items:center;gap:10px;padding:10px 14px;background:#0f2a3d;color:#eaf4fb}
+header h1{font-family:var(--font-d);font-size:20px;font-weight:700;flex:1;letter-spacing:.2px}
+header button{background:#1d4766;color:#eaf4fb;border:0;border-radius:10px;padding:8px 12px;font:600 13px var(--font-b);cursor:pointer}
+header button:focus-visible,.btn:focus-visible,input:focus-visible,li:focus-visible{outline:3px solid var(--heavy);outline-offset:2px}
+#mapwrap{position:relative;flex:1 1 52%;min-height:220px}
+#map{position:absolute;inset:0;background:#cfd8de}
+.fab{position:absolute;z-index:500;right:10px;display:flex;flex-direction:column;gap:8px}
+.fab button{width:44px;height:44px;border-radius:50%;border:0;background:var(--panel);color:var(--ink);font-size:20px;box-shadow:0 2px 6px rgba(0,0,0,.3);cursor:pointer}
+#timeline{position:absolute;z-index:500;left:10px;right:64px;bottom:10px;background:var(--panel);border-radius:14px;
+  padding:8px 12px;display:flex;align-items:center;gap:10px;box-shadow:0 2px 8px rgba(0,0,0,.3)}
+#timeline button{border:0;background:var(--rain);color:#fff;width:34px;height:34px;border-radius:50%;font-size:14px;cursor:pointer}
+#timeline input{flex:1;accent-color:var(--rain)}
+#tlabel{font-size:12px;min-width:92px;text-align:right;color:var(--muted)}
+#sheet{flex:1 1 48%;background:var(--panel);border-radius:18px 18px 0 0;margin-top:-14px;position:relative;z-index:600;
+  display:flex;flex-direction:column;min-height:0;box-shadow:0 -4px 14px rgba(0,0,0,.18)}
+#status{padding:14px 16px 8px}
+#status .big{font-family:var(--font-d);font-size:22px;font-weight:700;line-height:1.2}
+#status .sub{color:var(--muted);font-size:13px;margin-top:3px}
+.tabs{display:flex;gap:6px;padding:0 12px 8px}
+.tabs button{flex:1;border:1px solid var(--line);background:var(--chip);color:var(--ink);padding:9px 6px;border-radius:10px;font:600 13px var(--font-b);cursor:pointer}
+.tabs button[aria-selected="true"]{background:var(--rain);border-color:var(--rain);color:#fff}
+#list{overflow:auto;flex:1;padding:0 12px 14px;list-style:none;padding-left:12px}
+#list li{display:flex;align-items:center;gap:12px;padding:11px 8px;border-bottom:1px solid var(--line);cursor:pointer}
+.dot{width:14px;height:14px;border-radius:50%;flex:none;background:var(--dry)}
+.dot.r1{background:var(--rain)} .dot.r2{background:var(--heavy)} .dot.r3{background:var(--storm)}
+li .nm{font-weight:600} li .meta{font-size:12px;color:var(--muted)}
+li .mm{margin-left:auto;text-align:right;font-weight:600;font-size:14px;white-space:nowrap}
+.empty{padding:22px 10px;color:var(--muted);text-align:center;font-size:14px;line-height:1.5}
+.searchrow{display:flex;gap:8px;padding:0 12px 8px}
+.searchrow input{flex:1;padding:10px 12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink);font:400 15px var(--font-b)}
+.btn{border:0;background:var(--rain);color:#fff;padding:10px 14px;border-radius:10px;font:600 14px var(--font-b);cursor:pointer}
+.note{font-size:11px;color:var(--muted);padding:6px 16px 10px;line-height:1.4}
+.hidden{display:none!important}
+.leaflet-container{font-family:var(--font-b)}
+@media (min-width:820px){
+  body{flex-direction:row;flex-wrap:wrap}
+  header{width:100%}
+  #mapwrap{flex:1 1 60%;height:calc(100% - 56px)}
+  #sheet{flex:0 0 400px;margin-top:0;border-radius:0;height:calc(100% - 56px)}
+}
+@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<header>
+  <h1>🌧️ Cek Hujan</h1>
+  <button id="btnNotif" title="Beri tahu saat hujan di lokasi saya">🔔 Notifikasi</button>
+  <button id="btnRefresh">Segarkan</button>
+</header>
+
+<div id="mapwrap">
+  <div id="map"></div>
+  <div class="fab">
+    <button id="btnLoc" aria-label="Lokasi saya" title="Lokasi saya">◎</button>
+    <button id="btnScan" aria-label="Pindai area peta" title="Pindai area peta">⟳</button>
+  </div>
+  <div id="timeline" class="hidden">
+    <button id="btnPlay" aria-label="Putar animasi radar">▶</button>
+    <input id="slider" type="range" min="0" max="0" value="0" aria-label="Waktu radar">
+    <span id="tlabel">—</span>
+  </div>
+</div>
+
+<section id="sheet">
+  <div id="status">
+    <div class="big" id="sBig">Mengambil data…</div>
+    <div class="sub" id="sSub">Izinkan akses lokasi untuk hasil terbaik.</div>
+  </div>
+  <div class="tabs" role="tablist">
+    <button role="tab" aria-selected="true" data-tab="area">Area peta</button>
+    <button role="tab" aria-selected="false" data-tab="city">Kota besar</button>
+    <button role="tab" aria-selected="false" data-tab="find">Cari tempat</button>
+  </div>
+  <div class="searchrow hidden" id="searchRow">
+    <input id="q" type="search" placeholder="Nama kota atau daerah" aria-label="Cari tempat">
+    <button class="btn" id="btnFind">Cari</button>
+  </div>
+  <ul id="list"></ul>
+  <div class="note" id="note">Data curah hujan: Open-Meteo (pembaruan tiap 15 menit, berbasis model cuaca). Citra radar: RainViewer. Hasil bisa berbeda dari kondisi di lapangan.</div>
+</section>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(function(){
+"use strict";
+
+/* ---------- Konfigurasi ---------- */
+var GRID = 7;                 // 7 x 7 = 49 titik per pindai
+var REFRESH_MS = 5*60*1000;
+var CITIES = [
+  ["Jakarta",-6.2088,106.8456],["Bekasi",-6.2383,106.9756],["Cikarang",-6.3061,107.1722],
+  ["Bogor",-6.5971,106.8060],["Bandung",-6.9175,107.6191],["Semarang",-6.9667,110.4167],
+  ["Yogyakarta",-7.7956,110.3695],["Surabaya",-7.2575,112.7521],["Malang",-7.9666,112.6326],
+  ["Denpasar",-8.6705,115.2126],["Medan",3.5952,98.6722],["Palembang",-2.9761,104.7754],
+  ["Pekanbaru",0.5071,101.4478],["Batam",1.0456,104.0305],["Pontianak",-0.0263,109.3425],
+  ["Balikpapan",-1.2379,116.8529],["Makassar",-5.1477,119.4327],["Manado",1.4748,124.8421],
+  ["Jayapura",-2.5337,140.7181]
+];
+
+/* ---------- State ---------- */
+var map, scanLayer, userMarker, userPos = null, tab = "area";
+var frames = [], radarLayers = [], radarIdx = 0, radarTimer = null, radarHost = "";
+var lastUserRain = null, notifOn = false, areaResults = [], cityResults = [], findResults = [];
+
+var $ = function(id){return document.getElementById(id)};
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})}
+
+/* ---------- Peta ---------- */
+map = L.map("map",{zoomControl:false,attributionControl:true}).setView([-6.3061,107.1722],9);
+L.control.zoom({position:"topleft"}).addTo(map);
+L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png",{
+  maxZoom:18,attribution:"&copy; OpenStreetMap"}).addTo(map);
+scanLayer = L.layerGroup().addTo(map);
+
+/* ---------- Logika hujan ---------- */
+function isRain(cur){
+  var c = cur.weather_code;
+  return (cur.precipitation > 0) || (cur.rain > 0) || (c>=51&&c<=67) || (c>=80&&c<=82) || c>=95;
+}
+function level(cur){
+  var p = cur.precipitation || 0, c = cur.weather_code;
+  if(!isRain(cur)) return {n:0,t:"Tidak hujan"};
+  if(c>=95 || p>=7.6) return {n:3,t:c>=95?"Hujan petir":"Hujan lebat"};
+  if(p>=2.5) return {n:2,t:"Hujan sedang"};
+  return {n:1,t:"Hujan ringan"};
+}
+function km(a,b){
+  var R=6371,r=Math.PI/180,dLa=(b[0]-a[0])*r,dLo=(b[1]-a[1])*r;
+  var x=Math.sin(dLa/2)*Math.sin(dLa/2)+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dLo/2)*Math.sin(dLo/2);
+  return 2*R*Math.asin(Math.sqrt(x));
+}
+function color(n){return n===3?"#c0392b":n===2?"#e8890c":n===1?"#1a73c9":"#9fb1be"}
+
+function fetchWeather(points){
+  var lat = points.map(function(p){return p[0].toFixed(3)}).join(",");
+  var lon = points.map(function(p){return p[1].toFixed(3)}).join(",");
+  var url = "https://api.open-meteo.com/v1/forecast?latitude="+lat+"&longitude="+lon+
+    "&current=precipitation,rain,weather_code,temperature_2m&timezone=auto";
+  return fetch(url).then(function(r){
+    if(!r.ok) throw new Error("HTTP "+r.status);
+    return r.json();
+  }).then(function(j){
+    var arr = Array.isArray(j) ? j : [j];
+    return arr.map(function(d,i){
+      return {lat:points[i][0],lon:points[i][1],name:points[i][2]||null,cur:d.current,time:d.current&&d.current.time};
+    }).filter(function(x){return x.cur});
+  });
+}
+
+/* ---------- Pindai area peta ---------- */
+function scanArea(){
+  var z = map.getZoom();
+  if(z < 7){ setStatus("Perbesar peta dulu","Zoom minimal 7 agar pemindaian tepat. Ketuk ◎ untuk ke lokasi Anda."); return Promise.resolve(); }
+  var b = map.getBounds(), n=b.getNorth(), s=b.getSouth(), w=b.getWest(), e=b.getEast();
+  var pts = [];
+  for(var i=0;i<GRID;i++) for(var j=0;j<GRID;j++){
+    pts.push([ s+(n-s)*(i+.5)/GRID, w+(e-w)*(j+.5)/GRID ]);
+  }
+  setStatus("Memindai area…","Memeriksa "+pts.length+" titik di peta.");
+  return fetchWeather(pts).then(function(res){
+    areaResults = res;
+    drawScan(res);
+    var rainy = res.filter(function(x){return isRain(x.cur)});
+    var ref = userPos || [map.getCenter().lat,map.getCenter().lng];
+    areaResults.forEach(function(x){x.d = km(ref,[x.lat,x.lon])});
+    renderList();
+    if(rainy.length===0) setStatus("Tidak ada hujan di area ini","0 dari "+res.length+" titik sedang hujan. Geser peta untuk memeriksa area lain.");
+    else setStatus(rainy.length+" dari "+res.length+" titik sedang hujan","Lingkaran berwarna di peta menandai lokasi hujan. Ketuk daftar untuk melihat.");
+  }).catch(netError);
+}
+function drawScan(res){
+  scanLayer.clearLayers();
+  var b = map.getBounds();
+  var cellKm = km([b.getNorth(),b.getWest()],[b.getSouth(),b.getWest()])/GRID/2*1000;
+  res.forEach(function(x){
+    var lv = level(x.cur);
+    var c = L.circle([x.lat,x.lon],{
+      radius: cellKm*0.9, color: color(lv.n), weight: lv.n?2:1,
+      fillColor: color(lv.n), fillOpacity: lv.n?0.35:0.06, opacity: lv.n?0.9:0.35
+    });
+    c.bindPopup(popupHtml(x,lv));
+    c.addTo(scanLayer);
+  });
+}
+function popupHtml(x,lv){
+  return "<b>"+esc(x.name||(x.lat.toFixed(2)+", "+x.lon.toFixed(2)))+"</b><br>"+lv.t+
+    "<br>"+(x.cur.precipitation||0)+" mm · "+Math.round(x.cur.temperature_2m)+"°C<br><small>"+esc((x.time||"").replace("T"," "))+" (waktu setempat)</small>";
+}
+
+/* ---------- Lokasi pengguna ---------- */
+function locate(){
+  if(!navigator.geolocation){ setStatus("Lokasi tidak tersedia","Perangkat ini tidak mendukung GPS di browser."); return; }
+  setStatus("Mencari lokasi Anda…","Izinkan akses lokasi jika diminta.");
+  navigator.geolocation.getCurrentPosition(function(p){
+    userPos = [p.coords.latitude,p.coords.longitude];
+    if(userMarker) map.removeLayer(userMarker);
+    userMarker = L.circleMarker(userPos,{radius:8,color:"#fff",weight:3,fillColor:"#1a73c9",fillOpacity:1}).addTo(map).bindTooltip("Lokasi Anda");
+    map.setView(userPos,10);
+    checkUser(true);
+    setTimeout(scanArea,400);
+  },function(err){
+    setStatus("Lokasi tidak bisa diakses","Aktifkan izin lokasi untuk browser ini, atau cari tempat secara manual.");
+    scanArea();
+  },{enableHighAccuracy:true,timeout:15000,maximumAge:60000});
+}
+function checkUser(announce){
+  if(!userPos) return Promise.resolve();
+  return fetchWeather([[userPos[0],userPos[1],"Lokasi Anda"]]).then(function(r){
+    if(!r.length) return;
+    var x = r[0], lv = level(x.cur), rainy = lv.n>0;
+    if(announce) setStatus(rainy?("Sedang hujan di lokasi Anda"):"Tidak hujan di lokasi Anda",
+      lv.t+" · "+(x.cur.precipitation||0)+" mm · "+Math.round(x.cur.temperature_2m)+"°C");
+    if(notifOn && rainy && lastUserRain===false) notify("Hujan mulai turun","Hujan terdeteksi di lokasi Anda ("+lv.t.toLowerCase()+").");
+    lastUserRain = rainy;
+  }).catch(function(){});
+}
+
+/* ---------- Kota besar ---------- */
+function loadCities(){
+  return fetchWeather(CITIES.map(function(c){return [c[1],c[2],c[0]]})).then(function(res){
+    var ref = userPos || [map.getCenter().lat,map.getCenter().lng];
+    res.forEach(function(x){x.d = km(ref,[x.lat,x.lon])});
+    cityResults = res; renderList();
+  }).catch(netError);
+}
+
+/* ---------- Cari tempat ---------- */
+function findPlace(){
+  var q = $("q").value.trim(); if(!q) return;
+  setStatus("Mencari “"+q+"”…","");
+  fetch("https://geocoding-api.open-meteo.com/v1/search?count=6&language=id&name="+encodeURIComponent(q))
+  .then(function(r){return r.json()}).then(function(j){
+    var rs = (j.results||[]);
+    if(!rs.length){ findResults=[]; renderList(); setStatus("Tempat tidak ditemukan","Coba ejaan lain atau nama kota terdekat."); return; }
+    return fetchWeather(rs.map(function(p){
+      return [p.latitude,p.longitude,p.name+(p.admin1?", "+p.admin1:"")+(p.country?" · "+p.country:"")];
+    })).then(function(res){
+      var ref = userPos || [map.getCenter().lat,map.getCenter().lng];
+      res.forEach(function(x){x.d = km(ref,[x.lat,x.lon])});
+      findResults = res; renderList();
+      setStatus("Hasil pencarian","Ketuk tempat untuk melihatnya di peta.");
+    });
+  }).catch(netError);
+}
+
+/* ---------- Daftar ---------- */
+function renderList(){
+  var ul = $("list"), data;
+  if(tab==="area"){
+    data = areaResults.filter(function(x){return isRain(x.cur)});
+    data.sort(function(a,b){return (level(b.cur).n-level(a.cur).n)||(a.d-b.d)});
+    if(!data.length){ ul.innerHTML = '<li class="empty" style="cursor:default;display:block">'+(areaResults.length?"Tidak ada titik hujan di area peta ini.":"Belum ada hasil pindai. Ketuk ⟳ di peta.")+'</li>'; return; }
+  } else if(tab==="city"){
+    data = cityResults.slice().sort(function(a,b){return (level(b.cur).n-level(a.cur).n)||(a.d-b.d)});
+  } else {
+    data = findResults;
+    if(!data.length){ ul.innerHTML = '<li class="empty" style="cursor:default;display:block">Ketik nama tempat lalu tekan Cari.</li>'; return; }
+  }
+  ul.innerHTML = data.map(function(x,i){
+    var lv = level(x.cur);
+    var nm = x.name || (x.lat.toFixed(2)+"°, "+x.lon.toFixed(2)+"°");
+    return '<li tabindex="0" data-i="'+i+'"><span class="dot r'+lv.n+'"></span><div><div class="nm">'+esc(nm)+
+      '</div><div class="meta">'+lv.t+' · '+Math.round(x.d)+' km</div></div><div class="mm">'+(x.cur.precipitation||0)+' mm<div class="meta">'+Math.round(x.cur.temperature_2m)+'°C</div></div></li>';
+  }).join("");
+  ul._data = data;
+}
+$("list").addEventListener("click",function(e){
+  var li = e.target.closest("li[data-i]"); if(!li) return;
+  var x = this._data[+li.dataset.i];
+  map.setView([x.lat,x.lon],Math.max(map.getZoom(),10));
+  var lv = level(x.cur);
+  L.popup().setLatLng([x.lat,x.lon]).setContent(popupHtml(x,lv)).openOn(map);
+});
+$("list").addEventListener("keydown",function(e){ if(e.key==="Enter"){ var li=e.target.closest("li[data-i]"); if(li) li.click(); }});
+
+document.querySelectorAll(".tabs button").forEach(function(b){
+  b.addEventListener("click",function(){
+    tab = b.dataset.tab;
+    document.querySelectorAll(".tabs button").forEach(function(o){o.setAttribute("aria-selected",o===b)});
+    $("searchRow").classList.toggle("hidden",tab!=="find");
+    if(tab==="city" && !cityResults.length) loadCities(); else renderList();
+  });
+});
+
+/* ---------- Radar (RainViewer) ---------- */
+function loadRadar(){
+  return fetch("https://api.rainviewer.com/public/weather-maps.json").then(function(r){return r.json()}).then(function(j){
+    radarHost = j.host || "https://tilecache.rainviewer.com";
+    frames = ((j.radar&&j.radar.past)||[]).concat((j.radar&&j.radar.nowcast)||[]);
+    radarLayers.forEach(function(l){map.removeLayer(l)}); radarLayers=[];
+    if(!frames.length){ $("timeline").classList.add("hidden"); return; }
+    frames.forEach(function(f){
+      radarLayers.push(L.tileLayer(radarHost+f.path+"/256/{z}/{x}/{y}/2/1_1.png",{opacity:0,maxNativeZoom:7,maxZoom:18,zIndex:300}));
+    });
+    $("slider").max = frames.length-1;
+    var lastPast = ((j.radar.past)||[]).length-1;
+    showFrame(lastPast>=0?lastPast:0);
+    $("timeline").classList.remove("hidden");
+  }).catch(function(){ $("timeline").classList.add("hidden"); });
+}
+function showFrame(i){
+  if(!radarLayers.length) return;
+  radarLayers.forEach(function(l,k){
+    if(k===i){ if(!map.hasLayer(l)) l.addTo(map); l.setOpacity(0.7); }
+    else if(map.hasLayer(l)) l.setOpacity(0);
+  });
+  radarIdx = i; $("slider").value = i;
+  var t = new Date(frames[i].time*1000);
+  var now = Date.now()/1000;
+  $("tlabel").textContent = t.toLocaleTimeString("id-ID",{hour:"2-digit",minute:"2-digit"}) + (frames[i].time>now+60?" (prakiraan)":"");
+}
+function playRadar(){
+  if(radarTimer){ clearInterval(radarTimer); radarTimer=null; $("btnPlay").textContent="▶"; return; }
+  $("btnPlay").textContent="❚❚";
+  radarTimer = setInterval(function(){ showFrame((radarIdx+1)%frames.length); },700);
+}
+$("btnPlay").addEventListener("click",playRadar);
+$("slider").addEventListener("input",function(){ showFrame(+this.value); });
+
+/* ---------- Notifikasi ---------- */
+function notify(title,body){
+  try{ if("Notification" in window && Notification.permission==="granted") new Notification(title,{body:body}); }catch(e){}
+}
+$("btnNotif").addEventListener("click",function(){
+  if(!("Notification" in window)){ setStatus("Notifikasi tidak didukung","Browser ini tidak mendukung notifikasi."); return; }
+  if(notifOn){ notifOn=false; this.textContent="🔔 Notifikasi"; return; }
+  Notification.requestPermission().then(function(p){
+    if(p==="granted"){ notifOn=true; $("btnNotif").textContent="🔕 Matikan"; if(!userPos) locate(); setStatus("Notifikasi aktif","Anda diberi tahu saat hujan mulai turun di lokasi Anda. Biarkan aplikasi tetap terbuka."); }
+    else setStatus("Izin notifikasi ditolak","Aktifkan izin notifikasi di pengaturan browser.");
+  });
+});
+
+/* ---------- Util ---------- */
+function setStatus(big,sub){ $("sBig").textContent = big; $("sSub").textContent = sub||""; }
+function netError(){ setStatus("Gagal mengambil data","Periksa koneksi internet lalu ketuk Segarkan."); }
+
+function refreshAll(){
+  loadRadar();
+  checkUser(false);
+  scanArea();
+  if(tab==="city") loadCities();
+}
+$("btnRefresh").addEventListener("click",refreshAll);
+$("btnScan").addEventListener("click",scanArea);
+$("btnLoc").addEventListener("click",locate);
+$("btnFind").addEventListener("click",findPlace);
+$("q").addEventListener("keydown",function(e){ if(e.key==="Enter") findPlace(); });
+
+setInterval(function(){ if(!document.hidden) refreshAll(); },REFRESH_MS);
+document.addEventListener("visibilitychange",function(){ if(!document.hidden) refreshAll(); });
+
+/* ---------- Mulai ---------- */
+setTimeout(function(){ map.invalidateSize(); },200);
+loadRadar();
+locate();
+})();
+</script>
+</body>
+</html>
